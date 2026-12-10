@@ -1,0 +1,293 @@
+"""FastAPI routes, raw-body parsing and the ordering gate.
+
+Endpoints:
+
+* ``GET /health``  -> 200 ``{"status": "ok"}``
+* ``POST /decide`` -> one event in, one response out
+
+``/decide`` deliberately does **not** use a pydantic request model: FastAPI
+would answer 422 with its own error shape.  The raw body is parsed and
+validated by hand so every error uses the contest's error codes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from . import compiler
+from .env import load_env
+from .pipeline import process_event
+from .responses import ack, error
+from .session import Pending, Session, event_epoch, payload_key, sessions
+from .timeutil import ts_epoch
+from .validation import (
+    UNKNOWN_SESSION,
+    ValidationError,
+    validate_accounts,
+    validate_envelope,
+    validate_type_fields,
+)
+
+# A local .env file fills in anything not already in the environment.
+load_env()
+
+logger = logging.getLogger("nightwatch")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Install the mock rule table and pre-warm the LLM client.
+
+    The warm-up runs in the background so ``/health`` answers immediately.
+    """
+    if compiler.compiler_mode() == "mock":
+        from . import mockdata
+
+        mockdata.install()
+
+    async def warm() -> None:
+        try:
+            if compiler.compiler_mode() != "mock":
+                await compiler._llm_compile("approve it")
+        except Exception:  # noqa: BLE001
+            pass
+
+    task = asyncio.create_task(warm())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+
+
+app = FastAPI(title="Night Watch", version="2.0.0", lifespan=lifespan)
+
+
+# --- helpers ---------------------------------------------------------------
+
+
+def _json_response(status: int, body: dict) -> JSONResponse:
+    return JSONResponse(status_code=status, content=body)
+
+
+def _session_accounts(session: Session) -> set[str]:
+    return set(session.accounts.keys())
+
+
+# --- routes ----------------------------------------------------------------
+
+
+@app.get("/health")
+async def health() -> JSONResponse:
+    return _json_response(200, {"status": "ok"})
+
+
+@app.post("/decide")
+async def decide(request: Request) -> JSONResponse:
+    """Validate one event and answer it, honouring the seq ordering rules."""
+    try:
+        raw = await request.body()
+    except Exception:  # noqa: BLE001
+        return _json_response(400, error("MALFORMED_JSON"))
+
+    try:
+        event = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return _json_response(400, error("MALFORMED_JSON"))
+
+    if not isinstance(event, dict):
+        return _json_response(400, error("MALFORMED_JSON"))
+
+    try:
+        etype, seq = validate_envelope(event)
+        validate_type_fields(event, etype)
+
+        session_id = event["session_id"]
+        session = sessions.get(session_id)
+
+        if session is None:
+            if etype != "SESSION_START":
+                return _json_response(400, error(UNKNOWN_SESSION))
+            # The session is created only once the event has fully validated,
+            # so an invalid SESSION_START leaves no state behind.
+            session = sessions.create(session_id)
+            try:
+                validate_accounts(event, etype, _session_accounts(session))
+            except ValidationError:
+                sessions.discard(session_id)
+                raise
+        else:
+            validate_accounts(event, etype, _session_accounts(session))
+    except ValidationError as exc:
+        return _json_response(exc.status, error(exc.code))
+
+    return await _submit(session, event, seq)
+
+
+# --- the ordering gate (spec section 6) ------------------------------------
+
+
+async def _submit(session: Session, event: dict, seq: int) -> JSONResponse:
+    key = payload_key(event)
+
+    # Already processed -> idempotent replay of the stored response.
+    stored = session.stored.get(seq)
+    if stored is not None:
+        if stored.key == key:
+            return _json_response(stored.status, stored.body)
+        return _json_response(409, error("PAYLOAD_MISMATCH"))
+
+    # Buffered but not yet processed -> wait on the same future.
+    pending = session.pending.get(seq)
+    if pending is not None:
+        if pending.key != key:
+            return _json_response(409, error("PAYLOAD_MISMATCH"))
+        status, body = await asyncio.shield(pending.future)
+        return _json_response(status, body)
+
+    # The night already moved past this seq (it was given up).
+    if seq < session.next_seq:
+        return _json_response(409, error("STALE_SEQ"))
+
+    loop = asyncio.get_running_loop()
+    pending = Pending(event=event, key=key, future=loop.create_future())
+    session.pending[seq] = pending
+
+    # Start compiling as soon as the event arrives, not when its turn comes.
+    if etype_compiles(event):
+        ruleset = event["config"]["rules"] if event["type"] == "SESSION_START" else event["rules"]
+        pending.compile_task = asyncio.create_task(_compile_and_store(session, pending, ruleset))
+
+    await _pump(session)
+
+    status, body = await asyncio.shield(pending.future)
+    return _json_response(status, body)
+
+
+def etype_compiles(event: dict) -> bool:
+    return event.get("type") in ("SESSION_START", "RULES_UPDATE")
+
+
+async def _compile_and_store(session: Session, pending: Pending, ruleset: dict) -> None:
+    """Compile a ruleset and stash the result on the pending event."""
+    try:
+        result = await compiler.compile_ruleset(ruleset)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("compilation error: %s", exc)
+        pending.compiled = None
+        pending.compile_error = str(exc)
+        return
+
+    if not result.ok:
+        pending.compiled = None
+        pending.compile_error = result.error or "compilation failed"
+        return
+
+    pending.compiled = compiler.merge_ruleset(ruleset, result.rules)
+    pending.compile_error = None
+
+
+async def _pump(session: Session) -> None:
+    """Process every consecutive ready seq, in order."""
+    async with session.lock:
+        while session.next_seq in session.pending:
+            pending = session.pending.pop(session.next_seq)
+            status, body = await _process_pending(session, pending)
+            session.stored[pending.event["seq"]] = _stored(session, pending, status, body)
+            session.next_seq += 1
+            if not pending.future.done():
+                pending.future.set_result((status, body))
+        _arm_gap_timer(session)
+
+
+def _stored(session: Session, pending: Pending, status: int, body: dict):
+    from .session import Stored
+
+    return Stored(status=status, body=body, key=pending.key)
+
+
+async def _process_pending(session: Session, pending: Pending) -> tuple[int, dict]:
+    """Process one pending event, awaiting its compile task if it has one."""
+    event = pending.event
+    etype = event["type"]
+
+    if etype_compiles(event):
+        if pending.compile_task is not None:
+            try:
+                await pending.compile_task
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("compile task failed: %s", exc)
+                pending.compiled = None
+                pending.compile_error = str(exc)
+
+        if pending.compiled is None:
+            # A 422 takes the seq's turn and is stored; duplicates repeat it.
+            if etype == "SESSION_START":
+                # The night exists with config and accounts but no rules.
+                session.ruleset = None
+                session.ruleset_ok = False
+                session.config = event.get("config") or {}
+                session.accounts = {
+                    account["account_id"]: account["balance"]
+                    for account in session.config.get("accounts", [])
+                    if isinstance(account, dict) and "account_id" in account
+                }
+                default = (session.config.get("rules") or {}).get("default") or {}
+                session.ruleset = {
+                    "version": (session.config.get("rules") or {}).get("version", ""),
+                    "default": default,
+                    "rules": [],
+                }
+            else:
+                # A failed RULES_UPDATE keeps the previous ruleset live.
+                pass
+            session.append_history(event, event_epoch(event))
+            return 422, error("COMPILATION_FAILED")
+
+        session.compiled_ruleset = pending.compiled
+        return process_event(session, event)
+
+    return process_event(session, event)
+
+
+def _arm_gap_timer(session: Session) -> None:
+    """Arm the gap timer for the current ``next_seq`` if something is buffered."""
+    if not session.pending:
+        return
+    if session.next_seq in session.pending:
+        return
+    if session.gap_armed_for == session.next_seq:
+        return
+
+    session.gap_armed_for = session.next_seq
+    expected = session.next_seq
+    delay = session.gap_timeout_ms / 1000.0
+
+    async def on_gap() -> None:
+        await _handle_gap(session, expected)
+
+    try:
+        session.gap_handle = asyncio.get_running_loop().call_later(delay, lambda: asyncio.create_task(on_gap()))
+    except RuntimeError:
+        pass
+
+
+async def _handle_gap(session: Session, expected: int) -> None:
+    """Give up the missing slots below the smallest buffered seq."""
+    async with session.lock:
+        if session.next_seq == expected and expected not in session.pending and session.pending:
+            smallest = min(session.pending)
+            session.next_seq = smallest
+            session.gap_armed_for = None
+        else:
+            return
+    await _pump(session)

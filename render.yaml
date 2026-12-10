@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: night-watch
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /health
+    # State is in memory: a sleeping instance would lose a night. Keep the
+    # service always on (or ping /health every few minutes).
+    autoDeploy: false
+    envVars:
+      - key: COMPILER_MODE
+        value: live
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_BASE_URL
+        value: https://api-cli.puku.sh/v1
+      - key: LLM_MODEL
+        value: puku-ai-2.8
+      - key: LLM_API_STYLE
+        value: puku
