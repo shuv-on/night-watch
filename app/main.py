@@ -2,8 +2,8 @@
 
 Endpoints:
 
-* ``GET /health``  -> 200 ``{"status": "ok"}``
-* ``POST /decide`` -> one event in, one response out
+- ``GET /health``  -> 200 ``{"status": "ok"}``
+- ``POST /decide`` -> one event in, one response out
 
 ``/decide`` deliberately does **not** use a pydantic request model: FastAPI
 would answer 422 with its own error shape.  The raw body is parsed and
@@ -91,7 +91,44 @@ async def health() -> JSONResponse:
     return _json_response(200, {"status": "ok"})
 
 
-@app.post("/decide")
+@app.post(
+    "/decide",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {"type": "object"},
+                    "example": {
+                        "session_id": "S-014",
+                        "seq": 1,
+                        "type": "SESSION_START",
+                        "ts": "2026-12-10T22:30:00+06:00",
+                        "received_at": "2026-12-10T22:30:00+06:00",
+                        "config": {
+                            "night_start": "2026-12-10T22:30:00+06:00",
+                            "night_end": "2026-12-11T04:00:00+06:00",
+                            "hold_capacity_per_hour": 5,
+                            "gap_timeout_ms": 1500,
+                            "accounts": [
+                                {
+                                    "account_id": "A-113",
+                                    "customer_id": "C-113",
+                                    "balance": 80000,
+                                }
+                            ],
+                            "rules": {
+                                "version": "R-1",
+                                "default": {"decision": "APPROVE", "reason": "NONE"},
+                                "rules": [],
+                            },
+                        },
+                    },
+                }
+            },
+        }
+    },
+)
 async def decide(request: Request) -> JSONResponse:
     """Validate one event and answer it, honouring the seq ordering rules."""
     try:
