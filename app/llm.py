@@ -12,9 +12,16 @@ Which one is used is decided by ``LLM_API_STYLE``:
 * ``openai``  -- the OpenAI chat-completions shape (the default).
 * ``puku``    -- the Anthropic-style messages shape.
 
-The Puku endpoint (``https://api-cli.puku.sh/v1/messages``) authenticates with
-``Authorization: Bearer <token>`` and returns
+The Puku endpoint (``https://api-cli.puku.sh/v1/messages``) returns
 ``{"content": [{"type": "text", "text": "..."}]}``.
+
+Puku accepts two kinds of credential, and each one has its own header:
+
+* ``pk_live_...`` -- sent as ``x-api-key: <key>``.
+* a JWT          -- sent as ``Authorization: Bearer <key>``.
+
+Which header is used is decided by the shape of the key, unless
+``LLM_API_KEY_HEADER`` says otherwise.
 
 Both transports return the assistant text as a plain string; the caller
 parses it as JSON.
@@ -30,6 +37,13 @@ PUKU_BASE_URL = "https://api-cli.puku.sh/v1"
 
 #: Default model on the Puku gateway.
 PUKU_MODEL = "puku-ai-2.8"
+
+#: The contest gives each event 8 s.  The provider call is capped below
+#: that, so a slow provider cannot push the request past the budget.
+MAX_TIMEOUT_SECONDS = 6.0
+
+#: The default provider timeout, used when ``LLM_TIMEOUT_SECONDS`` is unset.
+DEFAULT_TIMEOUT_SECONDS = 6.0
 
 
 def api_style() -> str:
@@ -63,6 +77,34 @@ def _api_key() -> str:
     return os.environ.get("LLM_API_KEY") or ""
 
 
+def api_key_header() -> str:
+    """The header the key is sent in: ``x-api-key`` or ``authorization``.
+
+    Puku's ``pk_live_...`` keys are rejected with 401 when they are sent as
+    ``Authorization: Bearer``, and a JWT is rejected when it is sent as
+    ``x-api-key``.  The key's own shape decides, unless
+    ``LLM_API_KEY_HEADER`` overrides it.
+    """
+    forced = (os.environ.get("LLM_API_KEY_HEADER") or "").strip().lower()
+    if forced in ("x-api-key", "x_api_key", "api-key"):
+        return "x-api-key"
+    if forced in ("authorization", "bearer", "auth"):
+        return "authorization"
+
+    key = _api_key()
+    if key.startswith(("pk_live_", "pk_test_", "sk_live_", "sk_test_")):
+        return "x-api-key"
+    return "authorization"
+
+
+def _auth_headers() -> dict[str, str]:
+    """The header that carries the API key."""
+    key = _api_key()
+    if api_key_header() == "x-api-key":
+        return {"x-api-key": key}
+    return {"Authorization": f"Bearer {key}"}
+
+
 def _max_tokens() -> int:
     raw = os.environ.get("LLM_MAX_TOKENS") or "1200"
     try:
@@ -73,12 +115,18 @@ def _max_tokens() -> int:
 
 
 def _timeout() -> float:
-    raw = os.environ.get("LLM_TIMEOUT_SECONDS") or "20"
+    """How long to wait for the provider.
+
+    The contest gives each event 8 s, and the gap timeout (1500 ms) is part
+    of that budget, so the provider call is capped well below it.  A provider
+    that hangs must not eat the whole request.
+    """
+    raw = os.environ.get("LLM_TIMEOUT_SECONDS") or str(DEFAULT_TIMEOUT_SECONDS)
     try:
         value = float(raw)
     except ValueError:
-        value = 20.0
-    return max(0.5, value)
+        value = float(DEFAULT_TIMEOUT_SECONDS)
+    return max(0.5, min(value, MAX_TIMEOUT_SECONDS))
 
 
 # --- transports -------------------------------------------------------------
@@ -143,7 +191,7 @@ async def _puku_complete(system: str, user: str) -> str:
         "messages": [{"role": "user", "content": user}],
     }
     headers = {
-        "Authorization": f"Bearer {_api_key()}",
+        **_auth_headers(),
         "Content-Type": "application/json",
         "Accept": "application/json",
     }

@@ -8,6 +8,11 @@ Endpoints:
 ``/decide`` deliberately does **not** use a pydantic request model: FastAPI
 would answer 422 with its own error shape.  The raw body is parsed and
 validated by hand so every error uses the contest's error codes.
+
+Swagger UI still shows a Request body field for it: the OpenAPI document is
+built by ``custom_openapi`` and the schema from ``app/schema.py`` is attached
+to the operation.  That schema documents the contract only -- it never
+validates, so the hand-written validation stays the authority.
 """
 
 from __future__ import annotations
@@ -18,12 +23,14 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
 from . import compiler
 from .env import load_env
 from .pipeline import process_event
 from .responses import ack, error
+from .schema import EVENT_SCHEMA, REQUEST_BODY_EXAMPLES
 from .session import Pending, Session, event_epoch, payload_key, sessions
 from .timeutil import ts_epoch
 from .validation import (
@@ -70,6 +77,110 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Night Watch", version="2.0.0", lifespan=lifespan)
+
+
+def custom_openapi() -> dict:
+    """Build the OpenAPI document, with the ``/decide`` body schema added.
+
+    ``/decide`` parses the raw request body by hand so that every error uses
+    the contest's error codes instead of FastAPI's 422.  A consequence is
+    that FastAPI cannot infer a request-body schema for it, and Swagger UI
+    would show no body field at all.
+
+    The schema is therefore attached to the generated document here.  It is
+    documentation only -- ``app/validation.py`` remains the authority on what
+    is valid.
+    """
+    if app.openapi_schema:
+        return app.openapi_schema
+
+    schema = get_openapi(
+        title="Night Watch",
+        version=app.version,
+        description=(
+            "Night Watch -- a real-time banking fraud rule engine.\n\n"
+            "Every event is validated by hand, so errors use the contest's "
+            "error codes (`MALFORMED_JSON`, `MISSING_FIELD`, `INVALID_FIELD`, "
+            "`UNKNOWN_TYPE`, `UNKNOWN_SESSION`, `UNKNOWN_ACCOUNT`, "
+            "`PAYLOAD_MISMATCH`, `STALE_SEQ`) rather than FastAPI's own 422."
+        ),
+        routes=app.routes,
+    )
+
+    operation = schema.get("paths", {}).get("/decide", {}).get("post")
+    if operation is not None:
+        operation["requestBody"] = {
+            "required": True,
+            "description": (
+                "One event. Send `Content-Type: application/json`.\n\n"
+                "The envelope (`session_id`, `seq`, `type`, `ts`, `received_at`) "
+                "is always required. Each `type` adds its own fields -- a "
+                "`SESSION_START` carries a `config` block, a `TRANSFER` carries "
+                "`customer`, `account_id`, `amount`, `rail`, `device_id`, `geo` "
+                "and `counterparty`.\n\n"
+                "**The four examples below are one night, in order.** Send the "
+                "`SESSION_START` first (seq 1) -- it opens the session and "
+                "answers `ACK`. Then the `TRANSFER` (seq 2), the `LOGIN` "
+                "(seq 3) and the `SIM_SWAP` (seq 4) follow it, and each one "
+                "answers. Sending any of them before the `SESSION_START` "
+                "answers `UNKNOWN_SESSION`, which is what the spec asks for."
+            ),
+            "content": {
+                "application/json": {
+                    "schema": EVENT_SCHEMA,
+                    "examples": REQUEST_BODY_EXAMPLES,
+                }
+            },
+        }
+        operation["responses"] = {
+            "200": {
+                "description": "The decision.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DecideResponse"}}},
+            },
+            "400": {
+                "description": "The event was rejected.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+            },
+            "409": {
+                "description": "A payload mismatch, or the seq has been passed.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+            },
+            "422": {
+                "description": "The ruleset could not be compiled.",
+                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorResponse"}}},
+            },
+        }
+
+    schema.setdefault("components", {}).setdefault("schemas", {}).update(
+        {
+            "DecideResponse": {
+                "type": "object",
+                "title": "DecideResponse",
+                "properties": {
+                    "decision": {"type": "string", "enum": ["ACK", "APPROVE", "HOLD", "DECLINE"]},
+                    "reason_codes": {"type": "array", "items": {"type": "string"}},
+                    "matched_rules": {"type": "array", "items": {"type": "string"}},
+                    "actions": {"type": "array", "items": {"type": "object"}},
+                    "balance_after": {"type": "integer"},
+                    "explanation": {"type": "string"},
+                    "facts": {"type": "object"},
+                },
+                "required": ["decision", "reason_codes", "matched_rules", "actions"],
+            },
+            "ErrorResponse": {
+                "type": "object",
+                "title": "ErrorResponse",
+                "properties": {"error": {"type": "string"}},
+                "required": ["error"],
+            },
+        }
+    )
+
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = custom_openapi
 
 
 # --- helpers ---------------------------------------------------------------

@@ -286,3 +286,79 @@ async def test_a_card_transaction_feeds_the_card_features(client):
                                             ts="2026-03-01T23:02:00+06:00"))
     assert response.status_code == 200
     assert response.json()["balance_after"] == 9710
+
+
+# --- the provider deadline --------------------------------------------------
+#
+# The contest allows 8 s per event.  A provider that hangs must not be able
+# to push a request past that: the compile has to give up and answer.
+
+
+async def test_a_hanging_provider_does_not_outlive_the_budget(monkeypatch):
+    """A provider that never answers is cut off, and the night survives."""
+    from app import compiler
+
+    async def hanging(text):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(compiler, "_llm_compile", hanging)
+    monkeypatch.setenv("COMPILER_MODE", "live")
+    monkeypatch.setattr(compiler, "COMPILE_DEADLINE_SECONDS", 0.2)
+
+    start = time.monotonic()
+    with pytest.raises(compiler.CompileError):
+        await compiler.compile_rule("a rule that the provider will never answer")
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 2.0, elapsed
+
+
+async def test_a_hanging_ruleset_is_cut_off(monkeypatch):
+    """A ruleset whose rules never compile fails instead of hanging."""
+    from app import compiler
+
+    async def hanging(text):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(compiler, "_llm_compile", hanging)
+    monkeypatch.setenv("COMPILER_MODE", "live")
+    monkeypatch.setattr(compiler, "COMPILE_DEADLINE_SECONDS", 0.2)
+
+    start = time.monotonic()
+    result = await compiler.compile_ruleset(
+        {
+            "version": "R-1",
+            "default": {"decision": "APPROVE", "reason": "NONE"},
+            "rules": [{"id": "R-1", "priority": 1, "enabled": True, "text": "never answered"}],
+        }
+    )
+    elapsed = time.monotonic() - start
+
+    assert result.ok is False
+    assert "did not compile" in (result.error or "")
+    assert elapsed < 2.0, elapsed
+
+
+@pytest.mark.asyncio
+async def test_the_provider_timeout_cannot_exceed_the_budget(monkeypatch):
+    """``LLM_TIMEOUT_SECONDS`` is capped, so a slow provider cannot overrun."""
+    from app import llm
+
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "300")
+    assert llm._timeout() <= llm.MAX_TIMEOUT_SECONDS
+    assert llm._timeout() < 8.0
+
+
+@pytest.mark.asyncio
+async def test_the_provider_timeout_default_is_inside_the_budget(monkeypatch):
+    from app import llm
+
+    monkeypatch.delenv("LLM_TIMEOUT_SECONDS", raising=False)
+    assert llm._timeout() < 8.0
+
+
+@pytest.mark.asyncio
+async def test_the_compile_deadline_is_inside_the_budget():
+    from app import compiler
+
+    assert compiler.COMPILE_DEADLINE_SECONDS < 8.0

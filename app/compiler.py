@@ -29,6 +29,11 @@ load_env()
 
 # --- keyword vocabulary ----------------------------------------------------
 
+#: The contest allows 8 s per event.  One rule compile is given a deadline
+#: well inside that, so a slow provider cannot push a request past the
+#: budget.  The compile fails with a 422 instead of hanging.
+COMPILE_DEADLINE_SECONDS = 6.0
+
 BUILTIN_KEYWORDS = sorted(BUILTIN_FACTS)
 FEATURE_KEYWORDS = sorted(ALL_FEATURES)
 
@@ -453,10 +458,17 @@ async def compile_rule(text: str) -> dict:
         compiled = None
         for attempt in range(2):
             try:
-                raw = await _llm_compile(text)
+                # The whole compile is on a deadline: the contest allows 8 s
+                # per event, and this must not be able to run past it.
+                raw = await asyncio.wait_for(_llm_compile(text), timeout=COMPILE_DEADLINE_SECONDS)
                 candidate = _merge_outcome(text, raw)
                 validate_compiled(candidate)
                 compiled = candidate
+                break
+            except asyncio.TimeoutError:
+                last_error = CompileError(
+                    f"the provider did not answer within {COMPILE_DEADLINE_SECONDS:g}s"
+                )
                 break
             except Exception as exc:  # noqa: BLE001 - retry once, then fail
                 last_error = exc
@@ -482,10 +494,21 @@ async def compile_ruleset(ruleset: dict) -> CompileResult:
     rules = [rule for rule in ruleset.get("rules", []) if rule.get("enabled")]
     texts = [rule.get("text", "") for rule in rules]
 
-    results = await asyncio.gather(
-        *(compile_rule(text) for text in texts),
-        return_exceptions=True,
-    )
+    # The rules compile in parallel, but the whole ruleset is still on the
+    # event's deadline: a ruleset of many slow rules must not overrun it.
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                *(compile_rule(text) for text in texts),
+                return_exceptions=True,
+            ),
+            timeout=COMPILE_DEADLINE_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        return CompileResult(
+            ok=False,
+            error=f"the ruleset did not compile within {COMPILE_DEADLINE_SECONDS:g}s",
+        )
 
     compiled_rules: list[dict] = []
     for rule, result in zip(rules, results):

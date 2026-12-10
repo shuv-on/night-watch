@@ -76,11 +76,23 @@ wire formats and picks between them with `LLM_API_STYLE`:
 The Puku settings that are already in `.env`:
 
 ```bash
-LLM_API_KEY=<your Puku token>       # sent as "Authorization: Bearer ..."
+LLM_API_KEY=<your Puku key>         # a pk_live_... key goes in "x-api-key"
 LLM_BASE_URL=https://api-cli.puku.sh/v1
 LLM_MODEL=puku-ai-2.8
 LLM_API_STYLE=puku
 ```
+
+Puku accepts two kinds of credential, and each one has its own header:
+
+| Key | Header |
+|---|---|
+| `pk_live_...` / `pk_test_...` | `x-api-key: <key>` |
+| a JWT | `Authorization: Bearer <key>` |
+
+The header is picked from the key's own shape, so no extra setting is needed.
+Sending a `pk_live_...` key as a bearer token is a 401, and so is sending a
+JWT as `x-api-key`. Set `LLM_API_KEY_HEADER=x-api-key` (or `authorization`) to
+force one.
 
 `LLM_API_STYLE` is inferred when it is not set: `puku` for a `puku.sh` base
 URL, `openai` otherwise. To use OpenAI instead, point `LLM_BASE_URL` at
@@ -94,11 +106,65 @@ changes when you switch provider.
 
 ```bash
 .venv/bin/python -m pytest -q
+.venv/bin/python scripts/check_keywords.py
 .venv/bin/python scripts/replay_night.py data/Night_Watch_Night_0.json --base http://localhost:8000
 ```
 
 The replay script exits `0` when every status, decision, reason code, matched
 rule, action, balance and fact value matches.
+
+`scripts/check_keywords.py` diffs the feature registry against the keyword
+table in the Rule Language PDF. It exits `0` when they agree.
+
+A **smoke test** checks the live server end to end — health, the error codes,
+a normal night, insufficient funds, idempotency, out-of-order delivery, a rule
+compiled by the LLM, hold capacity, freeze, concurrency and timing:
+
+```bash
+.venv/bin/python scripts/smoke.py
+# all 25 checks passed
+```
+
+It exits `0` when everything passes and `1` on the first failure, so it works
+as a pre-demo check. Point it elsewhere with `--base`.
+
+### Trying it by hand
+
+`scripts/send.py` posts a single event and prints the response, so you do not
+have to write the JSON out by hand:
+
+```bash
+.venv/bin/python scripts/send.py health         # GET  /health
+.venv/bin/python scripts/send.py session_start  # POST /decide
+.venv/bin/python scripts/send.py transfer
+.venv/bin/python scripts/send.py login
+```
+
+Each run gets a fresh session id, so the examples can be repeated. To chain
+events into one session, pass the same `--session`:
+
+```bash
+.venv/bin/python scripts/send.py session_start --session S-1
+.venv/bin/python scripts/send.py transfer --session S-1
+```
+
+Your own JSON works too:
+
+```bash
+.venv/bin/python scripts/send.py --file event.json
+cat event.json | .venv/bin/python scripts/send.py --stdin
+```
+
+Or use `curl` directly:
+
+```bash
+curl -X POST http://127.0.0.1:8000/decide \
+  -H "Content-Type: application/json" \
+  -d '{"session_id":"S-1","seq":1,"type":"SESSION_START", ...}'
+```
+
+`/decide` accepts **POST only** — a `GET` answers `405 Method Not Allowed`. In
+the Swagger UI at `/docs`, set the method dropdown to `POST` before executing.
 
 ### Deploying
 
@@ -131,6 +197,9 @@ app/
 tests/           unit + scenario tests (T1 - T23)
 scripts/
   replay_night.py
+  send.py             post one event by hand and print the response
+  smoke.py            end-to-end checks against a running server
+  check_keywords.py   diff the feature registry against the keyword table
 data/
   Night_Watch_Night_0.json
   mock_rules.json        (optional extra mock rule texts)
@@ -247,15 +316,18 @@ contradicts it.
 
 ## Known gaps in this workspace
 
-* **`data/Night_Watch_Night_0.json` is a reconstruction.** The original contest
-  file was not present here, so the file in `data/` was rebuilt from the golden
-  table in specification section 14.2 (the seqs, the wave kinds and every
-  expected response). Replace it with the real file when it is available; the
-  replay script and the `T1` test will then check the real thing.
-* **`docs/` is empty.** The three contest PDFs (`Night_Watch_Problem_Statement.pdf`,
-  `Night_Watch_Rule_Language.pdf`) were not present in this workspace. Where
-  the specification and the PDFs disagree, the PDFs win — check them before
-  changing anything that the specification leaves ambiguous.
+* **The contest files live in `../problem_set/`, not in `docs/`.** The two
+  PDFs (`Night_Watch_Problem_Statement.pdf`, `Night_Watch_Rule_Language.pdf`)
+  and the real `Night_Watch_Night_0.json` are there. `data/Night_Watch_Night_0.json`
+  is a copy of the real file, and the `T1` test replays it field by field.
+  Where the specification and the PDFs disagree, the PDFs win — check them
+  before changing anything that the specification leaves ambiguous.
+* **The keyword table is checked by a script, not by hand.**
+  `scripts/check_keywords.py` transcribes the Rule Language PDF's keyword
+  table (section 2) independently of `app/facts.py` and diffs it against the
+  implementation — every feature's counted event types, grouping key, window,
+  filter and current-event flag, plus the built-in facts. Run it after any
+  change to the feature registry.
 * **The LLM path is now exercised against a live provider.** The compiler's
   structure, guards, caching and mock mode are covered by the test suite, and
   the three golden sentences in `tests/test_compiler_llm.py` are compiled by

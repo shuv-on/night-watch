@@ -521,6 +521,13 @@ def builtin_fact(keyword: str, session, event: dict, t: int):
     etype = event.get("type")
     account_id = event.get("account_id")
 
+    # ``account.balance``, ``txn.hour`` and ``txn.amount_pct_of_monthly_avg``
+    # are money-out facts; ``txn.geo_is_home`` is a money-out fact too, but
+    # only for the money-out events that carry a geo.
+    if keyword in ("account.balance", "txn.hour", "txn.amount_pct_of_monthly_avg"):
+        if etype not in OUT_TYPES:
+            return MISSING
+
     if keyword == "account.balance":
         if account_id is None:
             return MISSING
@@ -532,6 +539,8 @@ def builtin_fact(keyword: str, session, event: dict, t: int):
         return dhaka_hour(t)
 
     if keyword == "txn.geo_is_home":
+        if etype not in OUT_TYPES:
+            return MISSING
         geo = event.get("geo")
         customer = event.get("customer")
         if geo is None or not isinstance(customer, dict):

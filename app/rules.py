@@ -114,8 +114,13 @@ def eval_cond(cond, facts: dict) -> bool:
     return leaf(facts.get(cond["fact"], MISSING), cond.get("op"), cond.get("value"))
 
 
-def collect_keywords(cond, out: set[str]) -> None:
-    """Collect every ``fact`` keyword referenced by a condition tree."""
+def collect_keywords(cond, out) -> None:
+    """Collect every ``fact`` keyword referenced by a condition tree.
+
+    ``out`` may be a ``set`` (the keyword only) or a ``list`` (the keyword
+    in first-seen order).  A list keeps the order the leaves appear in, which
+    is the order the facts block is reported in.
+    """
     if not isinstance(cond, dict):
         return
     if "all" in cond:
@@ -130,7 +135,12 @@ def collect_keywords(cond, out: set[str]) -> None:
         collect_keywords(cond["not"], out)
         return
     fact = cond.get("fact")
-    if isinstance(fact, str):
+    if not isinstance(fact, str):
+        return
+    if isinstance(out, list):
+        if fact not in out:
+            out.append(fact)
+    else:
         out.add(fact)
 
 

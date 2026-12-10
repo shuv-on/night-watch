@@ -28,7 +28,6 @@ from tests.conftest import (
     verdict,
 )
 
-pytestmark = pytest.mark.asyncio
 
 
 async def post(client, event):
@@ -48,6 +47,7 @@ async def start_session(client, session_id="S-1", **kwargs):
 # --- T2: idempotency -------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t2_resend_returns_the_identical_stored_response(client):
     await start_session(client)
     event = transfer(seq=2, amount=15000, ts="2026-03-01T23:20:00+06:00")
@@ -59,6 +59,7 @@ async def test_t2_resend_returns_the_identical_stored_response(client):
     assert second.json() == first.json()
 
 
+@pytest.mark.asyncio
 async def test_t2_resend_after_a_rules_update_still_returns_the_stored_response(client):
     await start_session(client)
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -84,6 +85,7 @@ async def test_t2_resend_after_a_rules_update_still_returns_the_stored_response(
     assert again.json() == first.json()
 
 
+@pytest.mark.asyncio
 async def test_t2_resend_with_a_different_received_at_is_still_a_duplicate(client):
     await start_session(client)
     event = transfer(seq=2, amount=15000, ts="2026-03-01T23:20:00+06:00")
@@ -100,6 +102,7 @@ async def test_t2_resend_with_a_different_received_at_is_still_a_duplicate(clien
 # --- T3: payload mismatch --------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t3_same_seq_different_payload_is_409(client):
     await start_session(client)
     event = transfer(seq=2, amount=15000, ts="2026-03-01T23:20:00+06:00")
@@ -120,6 +123,7 @@ async def test_t3_same_seq_different_payload_is_409(client):
 # --- T4 / T5: funds --------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t4_insufficient_funds(client):
     await start_session(
         client,
@@ -136,6 +140,7 @@ async def test_t4_insufficient_funds(client):
     assert body["balance_after"] == 1000
 
 
+@pytest.mark.asyncio
 async def test_t5_exact_balance_is_allowed(client):
     await start_session(
         client,
@@ -153,6 +158,7 @@ async def test_t5_exact_balance_is_allowed(client):
 # --- T6: freeze ------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t6_freeze_then_frozen_decline_then_salary_credit(client):
     decline_text = (
         "If the amount is 5000 Taka or more, decline it as a social engineering scam, "
@@ -193,6 +199,7 @@ async def test_t6_freeze_then_frozen_decline_then_salary_credit(client):
 # --- T7: hold capacity -----------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t7_hold_capacity_per_hour(client):
     hold_text = (
         "If the amount is 100 Taka or more, hold it for the analysts as card testing, "
@@ -234,6 +241,7 @@ async def test_t7_hold_capacity_per_hour(client):
 # --- T8: analyst verdicts --------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t8_fraud_verdict_releases_the_hold(client):
     await start_session(client, rs=ruleset(rule("R-ATO-03", R_ATO_03_TEXT)))
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -257,6 +265,7 @@ async def test_t8_fraud_verdict_releases_the_hold(client):
     assert session.accounts["A-113"] == 80000
 
 
+@pytest.mark.asyncio
 async def test_t8_fraud_verdict_confirms_the_payee(client):
     await start_session(client, rs=ruleset(rule("R-ATO-03", R_ATO_03_TEXT)))
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -269,6 +278,7 @@ async def test_t8_fraud_verdict_confirms_the_payee(client):
     assert "X-771" in session.fraud_payees
 
 
+@pytest.mark.asyncio
 async def test_t8b_legit_verdict_captures_an_internal_transfer(client):
     await start_session(
         client,
@@ -301,6 +311,7 @@ async def test_t8b_legit_verdict_captures_an_internal_transfer(client):
     assert session.accounts["A-200"] == 15000
 
 
+@pytest.mark.asyncio
 async def test_t8c_verdict_on_a_non_hold_has_no_money_effect(client):
     await start_session(client)
     await post(client, transfer(seq=2, amount=1000, ts="2026-03-01T22:30:00+06:00"))
@@ -321,6 +332,7 @@ async def test_t8c_verdict_on_a_non_hold_has_no_money_effect(client):
 # --- T9 / T10: out-of-order ------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t9_out_of_order_pair_is_processed_in_seq_order(client):
     await start_session(client)
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -347,6 +359,7 @@ async def test_t9_out_of_order_pair_is_processed_in_seq_order(client):
     assert [record["_seq"] for record in session.history] == [1, 2, 3, 4]
 
 
+@pytest.mark.asyncio
 async def test_t10_gap_timeout_gives_up_the_missing_seq(client):
     await start_session(client, gap_timeout_ms=1500)
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -367,6 +380,7 @@ async def test_t10_gap_timeout_gives_up_the_missing_seq(client):
     assert session.event_by_seq(3) is None
 
 
+@pytest.mark.asyncio
 async def test_t10_verdict_on_a_given_up_seq_has_no_effect(client):
     await start_session(client, gap_timeout_ms=1500)
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -383,6 +397,7 @@ async def test_t10_verdict_on_a_given_up_seq_has_no_effect(client):
 # --- T11: concurrency ------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t11_thirty_concurrent_transfers_are_deterministic(client):
     async def run_once(session_id):
         await start_session(
@@ -430,6 +445,7 @@ async def test_t11_thirty_concurrent_transfers_are_deterministic(client):
 # --- T12: isolation --------------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t12_two_sessions_are_isolated(client):
     await start_session(
         client,
@@ -456,6 +472,7 @@ async def test_t12_two_sessions_are_isolated(client):
 # --- T16: compilation failure ---------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t16_session_start_compilation_failure(client):
     compiler.mock_failure = "boom"
 
@@ -483,6 +500,7 @@ async def test_t16_session_start_compilation_failure(client):
     assert body["facts"] == {}
 
 
+@pytest.mark.asyncio
 async def test_t16_rules_update_failure_keeps_the_old_rules(client):
     await start_session(client, rs=ruleset(rule("R-ATO-03", R_ATO_03_TEXT)))
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -512,6 +530,7 @@ async def test_t16_rules_update_failure_keeps_the_old_rules(client):
 # --- T17: facts content ----------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t17_facts_only_contain_enabled_rules_features(client):
     await start_session(
         client,
@@ -536,6 +555,44 @@ async def test_t17_facts_only_contain_enabled_rules_features(client):
     assert facts["f.mins_since_sim_swap"] == 15
 
 
+@pytest.mark.asyncio
+async def test_t17_facts_are_reported_in_rule_order(client):
+    """The facts block lists the keywords in the order the rules read them.
+
+    Rule by rule in priority order, and within a rule in the order its
+    leaves appear.  ``event.*`` keys are never reported.
+    """
+    await start_session(
+        client,
+        rs=ruleset(
+            rule("R-ATO-02", R_ATO_02_TEXT_A, priority=10),
+            rule("R-ATO-03", R_ATO_03_TEXT, priority=20),
+        ),
+    )
+    await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
+    await post(client, login(seq=3, ts="2026-03-01T23:03:00+06:00"))
+    await post(client, sim_swap(seq=4, ts="2026-03-01T23:05:00+06:00"))
+
+    response = await post(
+        client,
+        transfer(seq=5, amount=15000, ts="2026-03-01T23:20:00+06:00", first_seen=None),
+    )
+    body = response.json()
+
+    assert list(body["facts"]) == [
+        "f.mins_since_sim_swap",
+        "counterparty.is_new",
+        "f.out_count_10m",
+        "f.failed_logins_45m",
+    ]
+    # The explanation follows the same order and renders booleans in lower case.
+    assert body["explanation"] == (
+        "HOLD by R-ATO-03 (ACCOUNT_TAKEOVER); facts: f.mins_since_sim_swap=15, "
+        "counterparty.is_new=true, f.out_count_10m=0, f.failed_logins_45m=2."
+    )
+
+
+@pytest.mark.asyncio
 async def test_t17_facts_include_rules_skipped_by_an_earlier_stop(client):
     stop_text = (
         "If the amount is 100 Taka or more, decline it as card testing, and don't check any "
@@ -568,6 +625,7 @@ async def test_t17_facts_include_rules_skipped_by_an_earlier_stop(client):
 # --- T18: stop semantics ---------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t18_a_stop_rule_that_does_not_match_has_no_effect(client):
     stop_text = (
         "If the amount is 999999 Taka or more, decline it as card testing, and don't check "
@@ -597,6 +655,7 @@ async def test_t18_a_stop_rule_that_does_not_match_has_no_effect(client):
     assert body["decision"] == "HOLD"
 
 
+@pytest.mark.asyncio
 async def test_t18_priority_ties_are_broken_by_id(client):
     approve_text = "If the amount is 1 Taka or more, approve it with no fraud reason."
     approve_compiled = {
@@ -620,6 +679,7 @@ async def test_t18_priority_ties_are_broken_by_id(client):
 # --- T20: the history rule -------------------------------------------------
 
 
+@pytest.mark.asyncio
 async def test_t20_non_money_events_are_in_history(client):
     await start_session(client, rs=ruleset(rule("R-ATO-03", R_ATO_03_TEXT)))
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -632,6 +692,7 @@ async def test_t20_non_money_events_are_in_history(client):
     assert facts["f.mins_since_sim_swap"] == 15
 
 
+@pytest.mark.asyncio
 async def test_t20_declines_and_credits_are_in_history(client):
     count_text = (
         "If the account has already sent 1 or more outgoing payments (transfers, MFS "
@@ -668,6 +729,7 @@ async def test_t20_declines_and_credits_are_in_history(client):
 # --- T21: concurrent duplicates of a buffered seq --------------------------
 
 
+@pytest.mark.asyncio
 async def test_t21_concurrent_duplicates_of_a_buffered_seq(client):
     await start_session(client)
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))
@@ -694,6 +756,7 @@ async def test_t21_concurrent_duplicates_of_a_buffered_seq(client):
 # --- T22: two buffered events, only the gap is skipped ---------------------
 
 
+@pytest.mark.asyncio
 async def test_t22_only_the_missing_seq_is_skipped(client):
     await start_session(client, gap_timeout_ms=1500)
     await post(client, login(seq=2, ts="2026-03-01T22:40:00+06:00"))

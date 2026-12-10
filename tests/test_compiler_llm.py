@@ -2,6 +2,11 @@
 
 Skipped unless ``LLM_API_KEY`` is set.  These are the only tests that may
 call a live LLM.
+
+The compiler mode is forced to ``live`` for these tests, because the rest of
+the suite runs in ``mock`` mode and the mock table holds these very
+sentences.  Without the override these three tests would pass against the
+mock in milliseconds and would never touch the provider.
 """
 
 from __future__ import annotations
@@ -20,6 +25,20 @@ pytestmark = [
         reason="LLM_API_KEY is not set",
     ),
 ]
+
+
+@pytest.fixture(autouse=True)
+def _live_compiler():
+    """Compile these three sentences with the real provider."""
+    previous = os.environ.get("COMPILER_MODE")
+    os.environ["COMPILER_MODE"] = "live"
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("COMPILER_MODE", None)
+        else:
+            os.environ["COMPILER_MODE"] = previous
 
 R_ATO_02_A = (
     "If the customer's SIM was swapped 60 minutes ago or less, and it's a transfer to a "

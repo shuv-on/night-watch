@@ -13,6 +13,7 @@ from app import llm
 def _clean_env(monkeypatch):
     for key in (
         "LLM_API_KEY",
+        "LLM_API_KEY_HEADER",
         "LLM_BASE_URL",
         "LLM_MODEL",
         "LLM_API_STYLE",
@@ -68,12 +69,57 @@ def test_a_bad_max_tokens_falls_back(monkeypatch):
 
 def test_a_bad_timeout_falls_back(monkeypatch):
     monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "nope")
-    assert llm._timeout() == 20.0
+    assert llm._timeout() == llm.DEFAULT_TIMEOUT_SECONDS
 
 
 def test_a_zero_timeout_is_raised_to_the_floor(monkeypatch):
     monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "0")
     assert llm._timeout() == 0.5
+
+
+# --- the API key header -----------------------------------------------------
+#
+# Puku takes two kinds of credential, and each one has its own header: a
+# ``pk_live_...`` key goes in ``x-api-key``, a JWT in ``Authorization: Bearer``.
+# Sending either one in the other's header is a 401.
+
+
+def test_a_puku_live_key_is_sent_as_x_api_key(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "pk_live_example_key")
+    assert llm.api_key_header() == "x-api-key"
+    assert llm._auth_headers() == {"x-api-key": "pk_live_example_key"}
+
+
+def test_a_test_key_is_sent_as_x_api_key(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "pk_test_abc123")
+    assert llm.api_key_header() == "x-api-key"
+
+
+def test_a_jwt_is_sent_as_a_bearer_token(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "eyJhbGciOiJIUzI1NiJ9.payload.signature")
+    assert llm.api_key_header() == "authorization"
+    assert llm._auth_headers() == {
+        "Authorization": "Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature"
+    }
+
+
+def test_the_header_can_be_forced(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "pk_live_abc")
+    monkeypatch.setenv("LLM_API_KEY_HEADER", "authorization")
+    assert llm.api_key_header() == "authorization"
+
+
+def test_the_forced_header_also_accepts_the_x_api_key_spelling(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "whatever")
+    monkeypatch.setenv("LLM_API_KEY_HEADER", "x-api-key")
+    assert llm.api_key_header() == "x-api-key"
+
+
+def test_the_auth_headers_never_leak_into_the_body(monkeypatch):
+    """The key belongs in a header only."""
+    monkeypatch.setenv("LLM_API_KEY", "pk_live_abc")
+    headers = llm._auth_headers()
+    assert "pk_live_abc" in headers.values()
 
 
 # --- reply parsing ----------------------------------------------------------

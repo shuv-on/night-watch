@@ -6,7 +6,7 @@ from app.facts import compute_feature
 from app.rules import MISSING
 from app.session import Session
 from app.timeutil import ts_epoch
-from tests.conftest import bill_pay, card_txn, cashout, customer, login, transfer
+from tests.conftest import bill_pay, card_txn, cashout, customer, login, salary, transfer
 
 
 def epoch(ts: str) -> int:
@@ -331,6 +331,50 @@ def test_builtin_facts_missing_on_wrong_event_type():
 
     assert builtin_fact("counterparty.is_new", session, current, t) is MISSING
     assert builtin_fact("txn.geo_is_home", session, current, t) is MISSING
+
+
+def test_builtin_money_out_facts_are_missing_on_money_in_events():
+    """The keyword table scopes these three to money-out events."""
+    session = Session(session_id="S")
+    session.accounts["A-113"] = 80000
+    current = salary(seq=2, ts="2026-03-01T22:30:00+06:00", amount=700)
+    t = epoch(current["ts"])
+
+    from app.facts import builtin_fact
+    from app.rules import MISSING
+
+    assert builtin_fact("account.balance", session, current, t) is MISSING
+    assert builtin_fact("txn.hour", session, current, t) is MISSING
+    assert builtin_fact("txn.amount_pct_of_monthly_avg", session, current, t) is MISSING
+
+
+def test_builtin_money_out_facts_are_present_on_money_out_events():
+    session = Session(session_id="S")
+    session.accounts["A-113"] = 80000
+    current = transfer(seq=2, ts="2026-03-01T22:30:00+06:00", amount=15000)
+    t = epoch(current["ts"])
+
+    from app.facts import builtin_fact
+
+    assert builtin_fact("account.balance", session, current, t) == 80000
+    assert builtin_fact("txn.hour", session, current, t) == 22
+    # floor(15000 * 100 / 50000)
+    assert builtin_fact("txn.amount_pct_of_monthly_avg", session, current, t) == 30
+
+
+def test_the_keyword_table_matches_the_registry():
+    """The feature registry agrees with the contest's keyword table."""
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parent.parent / "scripts" / "check_keywords.py"
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_bill_pay_counts_toward_out_count():

@@ -26,13 +26,17 @@ INSUFFICIENT_REASON = "INSUFFICIENT_FUNDS"
 CAPACITY_REASON = "HOLD_CAPACITY_EXCEEDED"
 
 
-def ruleset_keywords(ruleset: dict | None) -> set[str]:
+def ruleset_keywords(ruleset: dict | None) -> list[str]:
     """Every keyword read by an enabled rule of the live ruleset.
 
     Includes keywords of rules that were skipped by an earlier ``stop``
     (spec 11).
+
+    The order is the order the keywords are first read: rule by rule in
+    priority order, and within a rule in the order its leaves appear.  The
+    facts block is reported in that order.
     """
-    keywords: set[str] = set()
+    keywords: list[str] = []
     if not ruleset:
         return keywords
     for rule in ruleset.get("rules", []):
@@ -220,9 +224,21 @@ def _explain(decision, reason_codes, matched_rules, facts, session: Session, eve
     else:
         head = f"{decision} ({', '.join(reason_codes)})"
     if facts:
-        detail = ", ".join(f"{k}={v}" for k, v in sorted(facts.items()))
-        return f"{head}; facts: {detail}"
+        detail = ", ".join(f"{k}={_render_value(v)}" for k, v in facts.items())
+        return f"{head}; facts: {detail}."
     return head
+
+
+def _render_value(value) -> str:
+    """Render a fact value the way the reference implementation does.
+
+    Booleans are lower-case, so a fact reads ``true`` and not ``True``.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if value is None:
+        return "null"
+    return str(value)
 
 
 def process_event(session: Session, event: dict) -> tuple[int, dict]:

@@ -21,6 +21,7 @@ from pathlib import Path
 ALLOWED_KEYS = frozenset(
     {
         "LLM_API_KEY",
+        "LLM_API_KEY_HEADER",
         "LLM_BASE_URL",
         "LLM_MODEL",
         "LLM_API_STYLE",
